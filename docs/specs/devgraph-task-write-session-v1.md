@@ -42,3 +42,8 @@ through current owner policy. Local custody closure is not server revocation.
 The actual-memory-helper qualification uses a new disposable issuer and key;
 `fixtures/task-work-receiver-v1.json` crosses the unchanged Python HTTP receiver.
 Report live admission, installed binaries and real graph readback separately.
+
+Shared grant canonicalization retains its existing safe-integer bytes even
+when a consumer unifies `serde_json`'s `preserve_order` or `arbitrary_precision`
+features. Numeric boundaries and existing field ordering remain unchanged; the
+all-features server gate and deterministic receiver vector check that contract.

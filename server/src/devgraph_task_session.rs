@@ -342,17 +342,26 @@ pub struct Envelope {
     pub call: Value,
     pub proof: shared::Proof,
 }
+pub struct TaskAuthorityInput<'a> {
+    pub admission: &'a Admission,
+    pub envelope: &'a Envelope,
+    pub idempotency_key: &'a str,
+    pub now: u64,
+}
 pub async fn authorize(
     ledger: &Ledger,
-    admission: &Admission,
     identity: &NodeVerifierIdentity,
     registry: &PublicVerifierKeyRegistry,
     policy: &WorkPolicy,
     config: &CredentialConfig,
-    envelope: &Envelope,
-    key: &str,
-    now: u64,
+    input: TaskAuthorityInput<'_>,
 ) -> Result<WorkProjectionV2> {
+    let TaskAuthorityInput {
+        admission,
+        envelope,
+        idempotency_key: key,
+        now,
+    } = input;
     let expected = issue_grant(admission, identity, registry, policy, config, now)?;
     if canonical(&envelope.credential.grant)? != canonical(&expected)? {
         return Err("task_credential_changed");

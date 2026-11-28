@@ -16,6 +16,16 @@ use server::runtime_mode::RuntimeMode;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 const NOW: u64 = 2_000_000_000;
 const KEY: &str = "disposable-idempotency-0123456789";
+#[test]
+fn unified_json_features_preserve_shared_grant_canonical_bytes() {
+    // The server's all-features CI enables preserve_order/arbitrary_precision
+    // transitively on the shared contract. This must not panic or alter hashes.
+    let value: Value = serde_json::from_str(r#"{"z":2,"a":{"time":1795900933}}"#).unwrap();
+    assert_eq!(
+        shared::canonical(&value).unwrap(),
+        br#"{"a":{"time":1795900933},"z":2}"#,
+    );
+}
 fn identity() -> NodeVerifierIdentity {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
@@ -138,12 +148,36 @@ async fn task_key_executes_with_saved_principal_and_replay_stays_exact() {
     let request = request("Reviewed");
     let e = envelope(&a, &i, &r, &p, &c, &request, KEY);
     let l = ledger().await;
-    let first = task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW)
-        .await
-        .unwrap();
-    let second = task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW + 1)
-        .await
-        .unwrap();
+    let first = task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW,
+        },
+    )
+    .await
+    .unwrap();
+    let second = task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW + 1,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(canonical(&first).unwrap(), canonical(&second).unwrap());
     assert_eq!(
         first.actor_id,
@@ -159,9 +193,21 @@ async fn task_key_executes_with_saved_principal_and_replay_stays_exact() {
         sha256(&server::devgraph_work_v2::request_bytes(&request, KEY).unwrap())
     );
     assert!(first.expires_at <= NOW + 60);
-    assert!(task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW + 61)
-        .await
-        .is_err());
+    assert!(task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW + 61
+        }
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]
@@ -173,9 +219,21 @@ async fn valid_crypto_cannot_change_reviewed_content_key_or_parent_intention() {
         (request("Reviewed"), "different-idempotency-0123456789"),
     ] {
         let e = envelope(&a, &i, &r, &p, &c, &req, key);
-        assert!(task::authorize(&l, &a, &i, &r, &p, &c, &e, key, NOW)
-            .await
-            .is_err());
+        assert!(task::authorize(
+            &l,
+            &i,
+            &r,
+            &p,
+            &c,
+            task::TaskAuthorityInput {
+                admission: &a,
+                envelope: &e,
+                idempotency_key: key,
+                now: NOW
+            }
+        )
+        .await
+        .is_err());
     }
     let mut raw = request("Reviewed").value;
     raw["operation"] = json!("parent.set");
@@ -184,9 +242,21 @@ async fn valid_crypto_cannot_change_reviewed_content_key_or_parent_intention() {
     raw["payload"] = json!({"previous_parent":null,"parent":{"kind":"Project","id":"project-a","expected_version":21}});
     let req = WorkRequest::parse(&canonical(&raw).unwrap()).unwrap();
     let e = envelope(&a, &i, &r, &p, &c, &req, KEY);
-    let projection = task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW)
-        .await
-        .unwrap();
+    let projection = task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         projection.resources,
         vec!["Issue/new-issue", "Project/project-a"]
@@ -194,9 +264,21 @@ async fn valid_crypto_cannot_change_reviewed_content_key_or_parent_intention() {
     raw["payload"]["parent"]["id"] = json!("wrong-parent");
     let req = WorkRequest::parse(&canonical(&raw).unwrap()).unwrap();
     let e = envelope(&a, &i, &r, &p, &c, &req, KEY);
-    assert!(task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW)
-        .await
-        .is_err());
+    assert!(task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW
+        }
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]
@@ -214,16 +296,40 @@ async fn current_denies_expiry_and_scope_changes_override_existing_credential() 
     deny.effect = "deny".into();
     p.rules.push(deny);
     p.policy_version += 1;
-    assert!(task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW)
-        .await
-        .is_err());
+    assert!(task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW
+        }
+    )
+    .await
+    .is_err());
     p.rules.pop();
     p.policy_version += 1;
     let mut changed = a.clone();
     changed.request.scope.exact_requests[0].request_sha256 = "ff".repeat(32);
-    assert!(task::authorize(&l, &changed, &i, &r, &p, &c, &e, KEY, NOW)
-        .await
-        .is_err());
+    assert!(task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &changed,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW
+        }
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]
@@ -254,9 +360,21 @@ async fn child_attenuation_cannot_borrow_an_operation_from_its_parent() {
     .unwrap();
     e.proof = grants::present(&pin, &e.credential, &e.call, "67".repeat(16), NOW, &holder).unwrap();
     let l = ledger().await;
-    assert!(task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW)
-        .await
-        .is_err());
+    assert!(task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW
+        }
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]
@@ -287,9 +405,21 @@ async fn receiver_vector_uses_standard_work_v2_without_a_new_receiver_mode() {
     }];
     let e = envelope(&a, &i, &r, &p, &c, &req, KEY);
     let l = ledger().await;
-    let projection = task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, NOW)
-        .await
-        .unwrap();
+    let projection = task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW,
+        },
+    )
+    .await
+    .unwrap();
     let vector = json!({"schema":"devgraph.task-work-receiver-fixture.v1","request":req.value,"idempotency_key":KEY,"projection":projection,
         "issuer_public_key":server::credential_presentation::hex(i.public_key().as_bytes()),"policy":p,"now":NOW});
     let raw = canonical(&vector).unwrap();
@@ -361,61 +491,75 @@ async fn actual_native_custody_installs_root_and_signs_only_finite_task_calls() 
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut seq = 0;
-    let mut command = |body: Value| {
-        seq += 1;
-        let raw=canonical(&json!({"schema":"castalia.session-agent-command.v1","request_id":format!("{seq:032x}"),"body":body})).unwrap();
-        input.write_all(&raw).unwrap();
-        input.write_all(b"\n").unwrap();
-        input.flush().unwrap();
-        let mut line = String::new();
-        output.read_line(&mut line).unwrap();
-        serde_json::from_str::<Value>(&line).unwrap()
-    };
-    let created = command(json!({"operation":"create_session","expires_at":now+7800}));
-    assert_eq!(created["ok"], true);
-    let public = &created["value"];
-    a.request.signer_public_key = public["holder_public_key"].as_str().unwrap().into();
-    a.request.installation_id = public["installation_id"].as_str().unwrap().into();
-    let handle = &public["session_handle"];
-    let grant = task::issue_grant(&a, &i, &r, &p, &c, now).unwrap();
-    let installed = command(
-        json!({"operation":"install_grant","session_handle":handle,"grant":grant,
+    {
+        let mut seq = 0;
+        let mut command = |body: Value| {
+            seq += 1;
+            let raw=canonical(&json!({"schema":"castalia.session-agent-command.v1","request_id":format!("{seq:032x}"),"body":body})).unwrap();
+            input.write_all(&raw).unwrap();
+            input.write_all(b"\n").unwrap();
+            input.flush().unwrap();
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let created = command(json!({"operation":"create_session","expires_at":now+7800}));
+        assert_eq!(created["ok"], true);
+        let public = &created["value"];
+        a.request.signer_public_key = public["holder_public_key"].as_str().unwrap().into();
+        a.request.installation_id = public["installation_id"].as_str().unwrap().into();
+        let handle = &public["session_handle"];
+        let grant = task::issue_grant(&a, &i, &r, &p, &c, now).unwrap();
+        let installed = command(
+            json!({"operation":"install_grant","session_handle":handle,"grant":grant,
         "reviewed_expiry":a.not_after,"reviewed_permissions":grant.claims.permissions}),
-    );
-    assert_eq!(
-        installed["ok"], true,
-        "the selected helper must support the exact scoped-root format"
-    );
-    let req = request("Reviewed");
-    let call = json!({"operation":req.operation,"resource":p.audience,
+        );
+        assert_eq!(
+            installed["ok"], true,
+            "the selected helper must support the exact scoped-root format"
+        );
+        let req = request("Reviewed");
+        let call = json!({"operation":req.operation,"resource":p.audience,
         "parameters":{"request":req.value,"idempotency_sha256":idempotency_key_digest_sha256(KEY).unwrap()}});
-    let presented =
-        command(json!({"operation":"present_call","session_handle":handle,"call":call}));
-    assert_eq!(presented["ok"], true);
-    let e: Envelope = serde_json::from_value(presented["value"].clone()).unwrap();
-    let l = ledger().await;
-    let proof = task::authorize(&l, &a, &i, &r, &p, &c, &e, KEY, now)
+        let presented =
+            command(json!({"operation":"present_call","session_handle":handle,"call":call}));
+        assert_eq!(presented["ok"], true);
+        let e: Envelope = serde_json::from_value(presented["value"].clone()).unwrap();
+        let l = ledger().await;
+        let proof = task::authorize(
+            &l,
+            &i,
+            &r,
+            &p,
+            &c,
+            task::TaskAuthorityInput {
+                admission: &a,
+                envelope: &e,
+                idempotency_key: KEY,
+                now,
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(
-        proof.actor_id,
-        actor_id_for_public_key(
-            &server::credential_presentation::unhex::<32>(&a.request.saved_signer_public_key)
-                .unwrap()
-        )
-    );
-    let denied = command(
-        json!({"operation":"present_call","session_handle":handle,"call":{"operation":"devgraph.work.archive.v2","resource":p.audience,"parameters":{}}}),
-    );
-    assert_eq!(denied["ok"], false);
-    let denied = command(json!({"operation":"export_key","session_handle":handle}));
-    assert_eq!(denied["ok"], false);
-    let closed = command(json!({"operation":"close_session","session_handle":handle}));
-    assert_eq!(closed["ok"], true);
-    let denied = command(json!({"operation":"present_call","session_handle":handle,"call":call}));
-    assert_eq!(denied["ok"], false);
-    drop(command);
+        assert_eq!(
+            proof.actor_id,
+            actor_id_for_public_key(
+                &server::credential_presentation::unhex::<32>(&a.request.saved_signer_public_key)
+                    .unwrap()
+            )
+        );
+        let denied = command(
+            json!({"operation":"present_call","session_handle":handle,"call":{"operation":"devgraph.work.archive.v2","resource":p.audience,"parameters":{}}}),
+        );
+        assert_eq!(denied["ok"], false);
+        let denied = command(json!({"operation":"export_key","session_handle":handle}));
+        assert_eq!(denied["ok"], false);
+        let closed = command(json!({"operation":"close_session","session_handle":handle}));
+        assert_eq!(closed["ok"], true);
+        let denied =
+            command(json!({"operation":"present_call","session_handle":handle,"call":call}));
+        assert_eq!(denied["ok"], false);
+    }
     drop(input);
     child.wait().unwrap();
 }

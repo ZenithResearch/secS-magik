@@ -226,14 +226,16 @@ async fn run_at(cli: Cli, root: &Path, clock: impl Fn() -> u64) -> Result<()> {
             let ledger = Ledger::new(pool);
             let result = crate::devgraph_task_session::authorize(
                 &ledger,
-                &admission,
                 &authority.identity,
                 &authority.registry,
                 &authority.policy,
                 &authority.config,
-                &envelope,
-                key,
-                clock(),
+                crate::devgraph_task_session::TaskAuthorityInput {
+                    admission: &admission,
+                    envelope: &envelope,
+                    idempotency_key: key,
+                    now: clock(),
+                },
             )
             .await;
             ledger.pool().close().await;

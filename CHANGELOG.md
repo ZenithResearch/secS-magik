@@ -14,6 +14,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve existing safe-integer grant bytes under unified `serde_json` features — a consumer enabling arbitrary precision must not panic during task issuance or change signed digests. Cover numeric boundaries, custom validity serialization and existing field ordering.
+
+- Exercise protected owner RPC v14/v15 in its standalone CI lane and group task-call inputs for the strict lint gate — root workspace checks otherwise miss the native approval boundary. Document only exact historical synthetic scan findings so future changes remain scanned.
+
 ### Changed
 
 - Permit explicitly reviewed task grants up to two hours while retaining 60-second child credentials — the permission window and per-call credential lifetime are separate policy bounds, and neither renewal nor broader scope is implied.
