@@ -213,10 +213,29 @@ impl Request {
                 if start > now || end <= now || end.checked_sub(start) != Some(120) {
                     return Err("approval_expired");
                 }
-                if !object_keys(
-                    &ch["details"],
-                    &["action", "policy_revision", "policy_digest_sha256"],
-                ) {
+                let details = &ch["details"];
+                let selected = &details["action"];
+                let named_status = named_work_action(selected, "named_work_status");
+                let valid_details = if named_status {
+                    object_keys(
+                        details,
+                        &[
+                            "action",
+                            "original_action",
+                            "policy_revision",
+                            "policy_digest_sha256",
+                        ],
+                    ) && named_work_action(&details["original_action"], "admit_named_work")
+                        && text(&details["original_action"], "action_id")?
+                            == text(selected, "original_action_id")?
+                        && action(&details["original_action"])? == "access.decide"
+                } else {
+                    object_keys(
+                        details,
+                        &["action", "policy_revision", "policy_digest_sha256"],
+                    )
+                };
+                if !valid_details {
                     return Err("invalid_request");
                 }
                 let op = action(&ch["details"]["action"])?;
@@ -254,10 +273,22 @@ fn action(v: &Value) -> Result<&'static str> {
     match name {
         "inbox" => Ok("access.inbox"),
         "review" => Ok("access.review"),
-        "approve" | "deny" | "revoke" | "upgrade_arena_policy" | "create_arena" => Ok("access.decide"),
+        "approve" | "deny" | "revoke" | "upgrade_arena_policy" | "create_arena" => {
+            Ok("access.decide")
+        }
         "status" | "arena_policy_status" | "arena_create_status" => Ok("access.status"),
+        "admit_named_work" if named_work_action(v, "admit_named_work") => Ok("access.decide"),
+        "named_work_status" if named_work_action(v, "named_work_status") => {
+            decode_hex::<16>(text(v, "original_action_id")?)?;
+            Ok("access.status")
+        }
         _ => Err("operation_unavailable"),
     }
+}
+// Classify only the explicit application extension. The pinned Devgraph
+// handler still owns exact scope, owner policy and native admission/recovery.
+fn named_work_action(v: &Value, name: &str) -> bool {
+    v["schema"] == "devgraph.access-operator-action.v14" && v["action"] == name
 }
 pub fn digest(raw: &[u8]) -> String {
     hex::encode(Sha256::digest(raw))
@@ -729,7 +760,10 @@ mod tests {
     }
     #[test]
     fn owner_arena_commands_remain_signed_and_operation_bound() {
-        for (name, operation) in [("upgrade_arena_policy", "access.decide"), ("arena_policy_status", "access.status")] {
+        for (name, operation) in [
+            ("upgrade_arena_policy", "access.decide"),
+            ("arena_policy_status", "access.status"),
+        ] {
             let key = SigningKey::from_bytes(&[7; 32]);
             let mut r = signed();
             r.body["challenge"]["operation"] = json!(operation);
@@ -740,6 +774,119 @@ mod tests {
             r.body["challenge"]["details"]["action"]["arena_read_ids"] = json!(["private"]);
             assert!(r.check(&config(), 101).is_err());
         }
+    }
+    fn named_review() -> Value {
+        let scope: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/named-work-access-request-v1.json"
+        ))
+        .unwrap();
+        json!({"schema":"devgraph.access-operator-action.v14", "action":"admit_named_work",
+            "action_id":scope["request_id"], "request":scope, "not_before":100, "not_after":700,
+            "expected_native_policy_version":9, "expected_native_policy_digest_sha256":"ee".repeat(32),
+            "expected_operator_policy_digest_sha256":"ff".repeat(32)})
+    }
+    fn resign(r: &mut Request) {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let sig = key.sign(&[DOMAIN, &canonical(&r.body["challenge"], 0).unwrap()].concat());
+        r.body["signature"] = json!(URL_SAFE_NO_PAD.encode(sig.to_bytes()));
+    }
+    fn named_signed(status: bool) -> Request {
+        let mut r = signed();
+        let original = named_review();
+        r.body["challenge"]["operation"] = json!(if status {
+            "access.status"
+        } else {
+            "access.decide"
+        });
+        r.body["challenge"]["details"]["action"] = if status {
+            json!({"schema":"devgraph.access-operator-action.v14", "action":"named_work_status",
+                "action_id":"12".repeat(16), "original_action_id":original["action_id"]})
+        } else {
+            original.clone()
+        };
+        if status {
+            r.body["challenge"]["details"]["original_action"] = original;
+        }
+        resign(&mut r);
+        r
+    }
+    #[test]
+    fn named_work_v14_uses_existing_signature_domain_and_exact_operation_pairing() {
+        assert_eq!(
+            digest(include_bytes!(
+                "../../../fixtures/named-work-access-request-v1.json"
+            )),
+            "f310494aba84656c78a4da88eb289bf3df51f4c5779b85654153df17154c8b9a"
+        );
+        for status in [false, true] {
+            let r = named_signed(status);
+            assert!(r.check(&config(), 101).is_ok());
+            let ch = &r.body["challenge"];
+            let preview = request(
+                "challenge",
+                json!({"subject_public_key":ch["subject_public_key"],
+                "installation_id":ch["installation_id"], "action":ch["details"]["action"]}),
+            );
+            assert!(preview.check(&config(), 101).is_ok());
+            let mut changed = r.clone();
+            changed.body["challenge"]["operation"] = json!("access.inbox");
+            resign(&mut changed);
+            assert_eq!(changed.check(&config(), 101), Err("operation_changed"));
+            let mut changed = r.clone();
+            changed.body["challenge"]["details"]["policy_digest_sha256"] = json!("00".repeat(32));
+            assert!(changed.check(&config(), 101).is_err());
+            assert_eq!(r.check(&config(), 220), Err("approval_expired"));
+        }
+    }
+    #[test]
+    fn new_named_verbs_require_v14_without_expanding_legacy_actions() {
+        for name in ["admit_named_work", "named_work_status"] {
+            for schema in [
+                "devgraph.access-operator-action.v1",
+                "devgraph.access-operator-action.v13",
+                "devgraph.access-operator-action.v15",
+            ] {
+                let value = json!({"schema":schema, "action":name, "action_id":"12".repeat(16),
+                    "original_action_id":"34".repeat(16)});
+                assert_eq!(action(&value), Err("operation_unavailable"));
+            }
+        }
+        let mut value = named_signed(true).body["challenge"]["details"]["action"].clone();
+        value["original_action_id"] = json!("not-an-action-id");
+        assert!(action(&value).is_err());
+        let mut legacy = signed();
+        legacy.body["challenge"]["details"]["original_action"] = named_review();
+        resign(&mut legacy);
+        assert_eq!(legacy.check(&config(), 101), Err("invalid_request"));
+    }
+    #[test]
+    fn named_status_requires_signed_exact_original_admission() {
+        for change in ["missing", "id", "schema", "action", "extra", "tamper"] {
+            let mut r = named_signed(true);
+            let details = &mut r.body["challenge"]["details"];
+            match change {
+                "missing" => {
+                    details.as_object_mut().unwrap().remove("original_action");
+                }
+                "id" => details["original_action"]["action_id"] = json!("77".repeat(16)),
+                "schema" => {
+                    details["original_action"]["schema"] =
+                        json!("devgraph.access-operator-action.v13")
+                }
+                "action" => details["original_action"]["action"] = json!("approve"),
+                "extra" => details["unexpected"] = json!(true),
+                "tamper" => details["original_action"]["request"]["id"] = json!("another-issue"),
+                _ => unreachable!(),
+            }
+            if change != "tamper" {
+                resign(&mut r);
+            }
+            assert!(r.check(&config(), 101).is_err(), "{change}");
+        }
+        let mut admission = named_signed(false);
+        admission.body["challenge"]["details"]["original_action"] = named_review();
+        resign(&mut admission);
+        assert_eq!(admission.check(&config(), 101), Err("invalid_request"));
     }
     #[test]
     fn initial_input_has_a_deadline() {
