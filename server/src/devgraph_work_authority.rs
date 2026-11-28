@@ -304,14 +304,33 @@ impl WorkPolicy {
         now: u64,
         lifetime: u64,
     ) -> Result<u64> {
+        if !(1..=3600).contains(&lifetime) {
+            return Err("invalid_grant_validity");
+        }
+        let until = now
+            .checked_add(lifetime)
+            .filter(|v| *v <= MAX_SAFE)
+            .ok_or("invalid_clock")?;
+        self.authorize_resources_window(actor, operation, resources, now, until)
+    }
+    /// Grant validity is independent of the maximum per-call credential TTL.
+    /// Reuse the same rule/deny evaluator without raising that credential limit.
+    pub(crate) fn authorize_resources_window(
+        &self,
+        actor: &str,
+        operation: &str,
+        resources: &[String],
+        now: u64,
+        until: u64,
+    ) -> Result<u64> {
         self.validate()?;
         if resources.is_empty() {
             return Err("work_permission_denied");
         }
-        let mut expires = now
-            .checked_add(lifetime)
-            .filter(|v| *v <= MAX_SAFE)
-            .ok_or("invalid_clock")?;
+        if until <= now || until > MAX_SAFE {
+            return Err("invalid_clock");
+        }
+        let mut expires = until;
         for resource in resources {
             let mut allowed_until = None;
             for rule in &self.rules {
@@ -332,7 +351,7 @@ impl WorkPolicy {
                     }
                     expires = expires.min(rule.validity.not_before());
                 } else if rule.validity.contains(now) {
-                    let deadline = rule.validity.credential_deadline(now, lifetime)?;
+                    let deadline = rule.validity.not_after().unwrap_or(until).min(until);
                     allowed_until = Some(allowed_until.unwrap_or(0).max(deadline));
                 }
             }

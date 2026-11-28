@@ -7,7 +7,7 @@ being installed. The owner still approves the whole task in native Transfer.
 
 Devgraph owns the closed task scope and owner admission protocol. Public review
 `devgraph.task-work-session-request.v1` binds task/resource IDs, the existing
-saved signer, a different temporary public key/installation ID, 60–3,600 seconds,
+saved signer, a different temporary public key/installation ID, 60–7,200 seconds,
 exact request/key hashes and exact parent intentions. Native
 `devgraph.task-work-session-admission.v1` additionally fixes `not_before` and
 `not_after`. Strict fixture `fixtures/task-work-session-request-v1.json` is

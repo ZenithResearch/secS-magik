@@ -14,6 +14,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Changed
+
+- Permit explicitly reviewed task grants up to two hours while retaining 60-second child credentials — the permission window and per-call credential lifetime are separate policy bounds, and neither renewal nor broader scope is implied.
+
 ### Added
 
 - Add native finite Devgraph task-key issuance, per-call verification and owner RPC v15 — let one explicit task review cover a fixed group of Work updates while preserving existing read credentials, denies, issuer custody, standard projections and legacy signing.

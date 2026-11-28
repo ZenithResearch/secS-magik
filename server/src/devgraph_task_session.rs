@@ -188,7 +188,7 @@ impl TaskRequest {
             || !hex(&self.signer_public_key, 32)
             || self.signer_public_key == self.saved_signer_public_key
             || !hex(&self.installation_id, 16)
-            || !(60..=3600).contains(&self.lifetime_seconds)
+            || !(60..=7200).contains(&self.lifetime_seconds)
             || uuid.len() != 36
             || !uuid.bytes().enumerate().all(|(i, b)| {
                 if [8, 13, 18, 23].contains(&i) {
@@ -300,12 +300,12 @@ pub fn issue_grant(
         &admission.request.saved_signer_public_key,
     )?);
     for (operation, resources) in admission.request.scope.rules()? {
-        if policy.authorize_resources_until_bounded(
+        if policy.authorize_resources_window(
             &actor,
             &operation,
             &resources.into_iter().collect::<Vec<_>>(),
             now,
-            admission.not_after - now,
+            admission.not_after,
         )? < admission.not_after
         {
             return Err("task_session_admission_changed");

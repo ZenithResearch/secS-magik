@@ -319,7 +319,7 @@ fn no_admission_no_credential_and_closed_scope_roundtrip() {
         .remove("parent_assignments");
     assert!(Admission::parse(&canonical(&omitted).unwrap()).is_err());
     let mut invalid = raw;
-    invalid["request"]["lifetime_seconds"] = json!(3601);
+    invalid["request"]["lifetime_seconds"] = json!(7201);
     assert!(Admission::parse(&canonical(&invalid).unwrap()).is_err());
     let _ = std::mem::size_of::<shared::Proof>();
 }
@@ -340,15 +340,16 @@ async fn actual_native_custody_installs_root_and_signs_only_finite_task_calls() 
         .unwrap()
         .as_secs();
     a.not_before = now - 1;
-    a.not_after = now + 3599;
+    a.request.lifetime_seconds = 7200;
+    a.not_after = now + 7199;
     for rule in &mut p.rules {
-        rule.validity = server::grant_validity::GrantValidity::dated(now - 1, now + 3599).unwrap();
+        rule.validity = server::grant_validity::GrantValidity::dated(now - 1, now + 7199).unwrap();
     }
     let pin = a.pin(&i, &c, &p);
     let profile = dir.join("profile.json");
     std::fs::write(&profile,canonical(&json!({"schema":"castalia.session-agent-profile.v1","provider":pin,
         "receiver":{"issuer":pin.issuer,"key_id":pin.key_id,"public_key":pin.public_key,"receiver":"https://fixture.invalid","audience":"devgraph"},
-        "maximum_session_seconds":4200})).unwrap()).unwrap();
+        "maximum_session_seconds":7800})).unwrap()).unwrap();
     std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut child = Command::new(binary)
         .args(["--profile-file", profile.to_str().unwrap()])
@@ -371,7 +372,7 @@ async fn actual_native_custody_installs_root_and_signs_only_finite_task_calls() 
         output.read_line(&mut line).unwrap();
         serde_json::from_str::<Value>(&line).unwrap()
     };
-    let created = command(json!({"operation":"create_session","expires_at":now+4200}));
+    let created = command(json!({"operation":"create_session","expires_at":now+7800}));
     assert_eq!(created["ok"], true);
     let public = &created["value"];
     a.request.signer_public_key = public["holder_public_key"].as_str().unwrap().into();
