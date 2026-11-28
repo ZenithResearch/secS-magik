@@ -426,6 +426,17 @@ impl NodeVerifierIdentity {
         Ok(self.signing_key.sign(preimage.as_bytes()).to_bytes())
     }
 
+    pub(crate) fn issue_task_session_grant(
+        &self,
+        prepared: &crate::devgraph_task_session::PreparedTaskGrant,
+        now: u64,
+    ) -> Result<secs_grant_contract::scoped_grants::Grant, &'static str> {
+        if self.authenticator_kind != AuthenticatorKind::Ed25519NodeAndVerifier {
+            return Err("untrusted_secs_verifier_key");
+        }
+        prepared.sign(&self.signing_key, now)
+    }
+
     pub fn sign_execution_response(
         &self,
         mut response: libsec_core::execution_response::ExecutionResponse,

@@ -16,6 +16,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
+- Add native finite Devgraph task-key issuance, per-call verification and owner RPC v15 — let one explicit task review cover a fixed group of Work updates while preserving existing read credentials, denies, issuer custody, standard projections and legacy signing.
+
+### Added
+
 - Add separately versioned finite holder-session approval, issuer credentials and temporary-key proofs — applications need bounded access without importing a Wallet's reusable grant or weakening existing same-holder v1/v2 verification.
 
 ### Added

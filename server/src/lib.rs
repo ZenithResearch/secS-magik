@@ -5,6 +5,7 @@ pub mod credential_presentation;
 pub mod devgraph_authority;
 pub mod devgraph_issue_create_cli;
 pub mod devgraph_issue_create_wallet_cli;
+pub mod devgraph_task_session;
 pub mod devgraph_work_admin;
 pub mod devgraph_work_authority;
 pub mod devgraph_work_cli;

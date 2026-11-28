@@ -216,7 +216,8 @@ impl Request {
                 let details = &ch["details"];
                 let selected = &details["action"];
                 let named_status = named_work_action(selected, "named_work_status");
-                let valid_details = if named_status {
+                let task_status = task_work_action(selected, "task_work_session_status");
+                let valid_details = if named_status || task_status {
                     object_keys(
                         details,
                         &[
@@ -225,9 +226,12 @@ impl Request {
                             "policy_revision",
                             "policy_digest_sha256",
                         ],
-                    ) && named_work_action(&details["original_action"], "admit_named_work")
-                        && text(&details["original_action"], "action_id")?
-                            == text(selected, "original_action_id")?
+                    ) && (if task_status {
+                        task_work_action(&details["original_action"], "admit_task_work_session")
+                    } else {
+                        named_work_action(&details["original_action"], "admit_named_work")
+                    }) && text(&details["original_action"], "action_id")?
+                        == text(selected, "original_action_id")?
                         && action(&details["original_action"])? == "access.decide"
                 } else {
                     object_keys(
@@ -278,6 +282,13 @@ fn action(v: &Value) -> Result<&'static str> {
         }
         "status" | "arena_policy_status" | "arena_create_status" => Ok("access.status"),
         "admit_named_work" if named_work_action(v, "admit_named_work") => Ok("access.decide"),
+        "admit_task_work_session" if task_work_action(v, "admit_task_work_session") => {
+            Ok("access.decide")
+        }
+        "task_work_session_status" if task_work_action(v, "task_work_session_status") => {
+            decode_hex::<16>(text(v, "original_action_id")?)?;
+            Ok("access.status")
+        }
         "named_work_status" if named_work_action(v, "named_work_status") => {
             decode_hex::<16>(text(v, "original_action_id")?)?;
             Ok("access.status")
@@ -289,6 +300,9 @@ fn action(v: &Value) -> Result<&'static str> {
 // handler still owns exact scope, owner policy and native admission/recovery.
 fn named_work_action(v: &Value, name: &str) -> bool {
     v["schema"] == "devgraph.access-operator-action.v14" && v["action"] == name
+}
+fn task_work_action(v: &Value, name: &str) -> bool {
+    v["schema"] == "devgraph.access-operator-action.v15" && v["action"] == name
 }
 pub fn digest(raw: &[u8]) -> String {
     hex::encode(Sha256::digest(raw))
@@ -836,6 +850,52 @@ mod tests {
             changed.body["challenge"]["details"]["policy_digest_sha256"] = json!("00".repeat(32));
             assert!(changed.check(&config(), 101).is_err());
             assert_eq!(r.check(&config(), 220), Err("approval_expired"));
+        }
+    }
+    #[test]
+    fn task_v15_requires_owner_signature_and_exact_original_for_status() {
+        let scope: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/task-work-session-request-v1.json"
+        ))
+        .unwrap();
+        let original = json!({"schema":"devgraph.access-operator-action.v15","action":"admit_task_work_session","action_id":scope["request_id"],"request":scope,
+            "not_before":100,"not_after":3700,"expected_native_policy_version":9,"expected_native_policy_digest_sha256":"ee".repeat(32),"expected_operator_policy_digest_sha256":"ff".repeat(32)});
+        for status in [false, true] {
+            let mut r = signed();
+            r.body["challenge"]["operation"] = json!(if status {
+                "access.status"
+            } else {
+                "access.decide"
+            });
+            r.body["challenge"]["details"]["action"] = if status {
+                json!({"schema":"devgraph.access-operator-action.v15","action":"task_work_session_status","action_id":"12".repeat(16),"original_action_id":original["action_id"]})
+            } else {
+                original.clone()
+            };
+            if status {
+                r.body["challenge"]["details"]["original_action"] = original.clone();
+            }
+            resign(&mut r);
+            assert!(r.check(&config(), 101).is_ok());
+            let mut changed = r.clone();
+            changed.body["challenge"]["details"]["action"]["schema"] =
+                json!("devgraph.access-operator-action.v14");
+            resign(&mut changed);
+            assert!(changed.check(&config(), 101).is_err());
+            let mut changed = r.clone();
+            changed.body["challenge"]["operation"] = json!("access.inbox");
+            resign(&mut changed);
+            assert!(changed.check(&config(), 101).is_err());
+            if status {
+                let mut changed = r.clone();
+                changed.body["challenge"]["details"]["original_action"]["action_id"] =
+                    json!("ff".repeat(16));
+                resign(&mut changed);
+                assert!(changed.check(&config(), 101).is_err());
+            }
+            let mut changed = r.clone();
+            changed.body["challenge"]["details"]["action"]["extra"] = json!(true);
+            assert!(changed.check(&config(), 101).is_err());
         }
     }
     #[test]

@@ -301,7 +301,7 @@ pub async fn issue_work_authority_v2(
             )?
         )
     );
-    let mut projection = WorkProjectionV2 {
+    let projection = WorkProjectionV2 {
         actor_id: actor,
         actor_signature_suite: "Ed25519".into(),
         audience: policy.audience.clone(),
@@ -329,6 +329,15 @@ pub async fn issue_work_authority_v2(
         disclosure_digest_sha256: claims.disclosure_digest_sha256.clone(),
         credential_presentation_digest_sha256: presentation_digest,
     };
+    finish_projection(ledger, identity, projection, input.now).await
+}
+
+pub(crate) async fn finish_projection(
+    ledger: &Ledger,
+    identity: &NodeVerifierIdentity,
+    mut projection: WorkProjectionV2,
+    now: u64,
+) -> Result<WorkProjectionV2> {
     let mut unsigned = serde_json::to_value(&projection).map_err(|_| "encoding_failed")?;
     unsigned
         .as_object_mut()
@@ -341,7 +350,7 @@ pub async fn issue_work_authority_v2(
             .sign_work_authority_v2(&ProjectionSignaturePreimage(preimage))
             .map_err(|_| "untrusted_secs_verifier_key")?,
     );
-    reserve(ledger, &projection, input.now).await?;
+    reserve(ledger, &projection, now).await?;
     Ok(projection)
 }
 /// V2 has full 16-byte issuer and holder nonces; never reinterpret v1 replay rows.

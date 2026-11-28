@@ -288,17 +288,36 @@ impl WorkPolicy {
         now: u64,
         lifetime: u64,
     ) -> Result<u64> {
+        self.authorize_resources_until_bounded(
+            actor,
+            &request.operation,
+            &request.resources,
+            now,
+            lifetime,
+        )
+    }
+    pub(crate) fn authorize_resources_until_bounded(
+        &self,
+        actor: &str,
+        operation: &str,
+        resources: &[String],
+        now: u64,
+        lifetime: u64,
+    ) -> Result<u64> {
         self.validate()?;
+        if resources.is_empty() {
+            return Err("work_permission_denied");
+        }
         let mut expires = now
             .checked_add(lifetime)
             .filter(|v| *v <= MAX_SAFE)
             .ok_or("invalid_clock")?;
-        for resource in &request.resources {
+        for resource in resources {
             let mut allowed_until = None;
             for rule in &self.rules {
                 let matches = rule.status == "active"
                     && rule.actor_id == actor
-                    && rule.operation == request.operation
+                    && rule.operation == operation
                     && if rule.resource_match == "exact" {
                         resource == &rule.resource
                     } else {

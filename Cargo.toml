@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["core", "client", "server", "permissions", "panel"]
+exclude = ["crates/secs-grant-contract"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }

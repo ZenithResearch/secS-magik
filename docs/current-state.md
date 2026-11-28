@@ -1,5 +1,12 @@
 # secS-magik current state
 
+## Devgraph task writer candidate (2026-11-28)
+
+The [finite task writer](specs/devgraph-task-write-session-v1.md) adds scoped
+temporary-key issuance and standard Work v2 projections behind one native owner
+review. This is an opt-in local candidate; source tests do not establish a live
+grant. Existing read formats, keys, policy and service state remain unchanged.
+
 ## Finite holder session source candidate (2026-10-28)
 
 The [additive holder-session contract](specs/holder-sessions-v1.md) binds a

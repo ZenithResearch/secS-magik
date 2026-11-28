@@ -1,5 +1,14 @@
 # secS-magik implementation status
 
+## Devgraph task write session (2026-11-28)
+
+Status: **implemented additive local candidate**. The
+[task contract](specs/devgraph-task-write-session-v1.md) binds exact reviewed
+requests and parent intentions to a fixed-end scoped holder grant, temporary-key
+proof and current-policy checks. Synthetic native/receiver fixtures and actual
+disposable helper qualification are separate from installed admission. No live
+grant, service restart, ontology migration or owner-key replacement is implied.
+
 ## Finite holder sessions (2026-10-28)
 
 Status: **implemented additive library/native verification candidate**. The
