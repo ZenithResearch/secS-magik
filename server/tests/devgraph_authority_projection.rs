@@ -1274,7 +1274,8 @@ async fn file_backed_replay_survives_reopen_for_exact_retry_and_conflict() {
         .find(|row| row.get::<i64, _>("unique") == 1)
         .unwrap()
         .get::<String, _>("name");
-    let index_columns = sqlx::query(&format!("PRAGMA index_info('{unique_index}')"))
+    let index_columns = sqlx::query("SELECT * FROM pragma_index_info(?)")
+        .bind(&unique_index)
         .fetch_all(ledger.pool())
         .await
         .unwrap()

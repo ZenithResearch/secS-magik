@@ -333,16 +333,21 @@ impl Store {
                 format!("PRAGMA max_page_count={PAGE_LIMIT}"),
                 format!("PRAGMA cache_size={}", PAGE_LIMIT + 32),
             ] {
-                sqlx::query(&sql).execute(&mut c).await.map_err(|_| Error)?;
+                // Only fixed PRAGMA names and the integer PAGE_LIMIT constants
+                // above enter this string; no path, message or caller data does.
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .execute(&mut c)
+                    .await
+                    .map_err(|_| Error)?;
             }
-            for (name, value) in [
-                ("page_size", 4096),
-                ("max_page_count", PAGE_LIMIT),
-                ("temp_store", 2),
-                ("cache_spill", 0),
-                ("synchronous", 2),
+            for (query, value) in [
+                ("PRAGMA page_size", 4096),
+                ("PRAGMA max_page_count", PAGE_LIMIT),
+                ("PRAGMA temp_store", 2),
+                ("PRAGMA cache_spill", 0),
+                ("PRAGMA synchronous", 2),
             ] {
-                let got: i64 = sqlx::query_scalar(&format!("PRAGMA {name}"))
+                let got: i64 = sqlx::query_scalar(query)
                     .fetch_one(&mut c)
                     .await
                     .map_err(|_| Error)?;
@@ -384,8 +389,11 @@ impl Store {
         Ok((c, fresh))
     }
     async fn snapshot(c: &mut SqliteConnection) -> Result<Ledger> {
-        for table in ["captures", "attestations"] {
-            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        for query in [
+            "SELECT count(*) FROM captures",
+            "SELECT count(*) FROM attestations",
+        ] {
+            let count: i64 = sqlx::query_scalar(query)
                 .fetch_one(&mut *c)
                 .await
                 .map_err(|_| Error)?;

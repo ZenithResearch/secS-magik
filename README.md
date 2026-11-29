@@ -205,7 +205,7 @@ See [the runtime reference](docs/reference/runtime.md) for the complete grouped 
 
 ## Local quick start
 
-Requirements: a current Rust toolchain. Some local-dev handlers also require `bash` or `jq`; browser builds require `wasm-pack` and the `wasm32-unknown-unknown` target.
+Requirements: Rust 1.94 or newer for the workspace server (SQLx 0.9); standalone libraries retain their declared minimums. Some local-dev handlers also require `bash` or `jq`; browser builds require `wasm-pack` and the `wasm32-unknown-unknown` target.
 
 Build and test:
 

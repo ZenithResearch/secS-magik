@@ -2,6 +2,7 @@
 name = "server"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.94"
 
 [dependencies]
 tokio = { workspace = true }
@@ -15,13 +16,13 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 async-trait = "0.1.89"
 clap = { version = "4.4", features = ["derive"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-none", "sqlite"] }
 serial_test = "3.5"
 rand.workspace = true
 x25519-dalek = { version = "2.0", default-features = false, features = ["static_secrets"] }
 libc = "0.2"
 zeroize = "1"
-url = "=2.5.8"
+url = "=2.5.9"
 
 [[bin]]
 name = "secs-gateway"

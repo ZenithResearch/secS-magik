@@ -182,42 +182,42 @@ pub async fn apply_schema(pool: &SqlitePool, tables: &[RuntimeTable]) -> Result<
 async fn ensure_receipts_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     ensure_column(
         pool,
-        "receipts",
+        "PRAGMA table_info(receipts)",
         "schema_version",
         "ALTER TABLE receipts ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1",
     )
     .await?;
     ensure_column(
         pool,
-        "receipts",
+        "PRAGMA table_info(receipts)",
         "context_id",
         "ALTER TABLE receipts ADD COLUMN context_id TEXT",
     )
     .await?;
     ensure_column(
         pool,
-        "receipts",
+        "PRAGMA table_info(receipts)",
         "evidence_summary",
         "ALTER TABLE receipts ADD COLUMN evidence_summary TEXT NOT NULL DEFAULT '[]'",
     )
     .await?;
     ensure_column(
         pool,
-        "receipts",
+        "PRAGMA table_info(receipts)",
         "output_schema_id",
         "ALTER TABLE receipts ADD COLUMN output_schema_id TEXT",
     )
     .await?;
     ensure_column(
         pool,
-        "receipts",
+        "PRAGMA table_info(receipts)",
         "output_byte_count",
         "ALTER TABLE receipts ADD COLUMN output_byte_count INTEGER",
     )
     .await?;
     ensure_column(
         pool,
-        "receipts",
+        "PRAGMA table_info(receipts)",
         "output_digest_sha256",
         "ALTER TABLE receipts ADD COLUMN output_digest_sha256 BLOB",
     )
@@ -227,7 +227,7 @@ async fn ensure_receipts_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 async fn ensure_node_telemetry_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     ensure_column(
         pool,
-        "node_telemetry",
+        "PRAGMA table_info(node_telemetry)",
         "operation",
         "ALTER TABLE node_telemetry ADD COLUMN operation TEXT NOT NULL DEFAULT 'unverified.prototype'",
     )
@@ -236,13 +236,12 @@ async fn ensure_node_telemetry_columns(pool: &SqlitePool) -> Result<(), sqlx::Er
 
 async fn ensure_column(
     pool: &SqlitePool,
-    table: &str,
+    table_info_sql: &'static str,
     column: &str,
-    alter_sql: &str,
+    alter_sql: &'static str,
 ) -> Result<(), sqlx::Error> {
-    let pragma = format!("PRAGMA table_info({table})");
     let existing: Vec<(i64, String, String, i64, Option<String>, i64)> =
-        sqlx::query_as(&pragma).fetch_all(pool).await?;
+        sqlx::query_as(table_info_sql).fetch_all(pool).await?;
     if !existing.iter().any(|(_, name, _, _, _, _)| name == column) {
         sqlx::query(alter_sql).execute(pool).await?;
     }

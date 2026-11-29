@@ -535,7 +535,6 @@ impl Verifier {
         context.sign_ed25519(signer_key_id, secret_key, authenticator_kind)
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Canonical multi-evidence-ref verification API (#79): all evidence
     /// refs and public inputs arrive as explicit [`EvidenceInputs`] from the
     /// caller/runtime, never via adapter mutation. Enforces the same
