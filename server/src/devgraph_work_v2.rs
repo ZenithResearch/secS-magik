@@ -16,6 +16,8 @@ use sqlx::Row;
 
 pub const SCHEMA: &str = "secs-devgraph-work-authority.v2";
 pub const REPLAY_SCOPE: &str = "credential:operation:nonce";
+const RECEIPT_SCOPE: &str = "credential:operation:receipt";
+const RECEIPT_SCHEMA: &str = "secs-devgraph-task-receipt-authority.v1";
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialConfig {
@@ -338,20 +340,56 @@ pub(crate) async fn finish_projection(
     mut projection: WorkProjectionV2,
     now: u64,
 ) -> Result<WorkProjectionV2> {
+    sign_projection(
+        identity,
+        &mut projection,
+        b"secs-devgraph-work-authority.v2/signature\0",
+    )?;
+    reserve(ledger, &projection, now).await?;
+    Ok(projection)
+}
+
+/// Only the task CLI calls this after exact task authorization. The resulting
+/// transcript is accepted solely on receipt status routes.
+pub(crate) fn task_receipt_projection(
+    identity: &NodeVerifierIdentity,
+    authorized: &WorkProjectionV2,
+) -> Result<WorkProjectionV2> {
+    let mut status = authorized.clone();
+    status.schema = RECEIPT_SCHEMA.into();
+    status.schema_version = 1;
+    status.replay_scope = RECEIPT_SCOPE.into();
+    status.expires_at = status
+        .issued_at
+        .checked_add(86_400)
+        .filter(|value| *value <= MAX_SAFE)
+        .ok_or("invalid_clock")?;
+    sign_projection(
+        identity,
+        &mut status,
+        b"secs-devgraph-task-receipt-authority.v1/signature\0",
+    )?;
+    Ok(status)
+}
+
+fn sign_projection(
+    identity: &NodeVerifierIdentity,
+    projection: &mut WorkProjectionV2,
+    domain: &[u8],
+) -> Result<()> {
     let mut unsigned = serde_json::to_value(&projection).map_err(|_| "encoding_failed")?;
     unsigned
         .as_object_mut()
         .ok_or("encoding_failed")?
         .remove("secs_verifier_signature");
-    let mut preimage = b"secs-devgraph-work-authority.v2/signature\0".to_vec();
+    let mut preimage = domain.to_vec();
     preimage.extend(canonical(&unsigned)?);
     projection.secs_verifier_signature = encode_base64url(
         &identity
             .sign_work_authority_v2(&ProjectionSignaturePreimage(preimage))
             .map_err(|_| "untrusted_secs_verifier_key")?,
     );
-    reserve(ledger, &projection, now).await?;
-    Ok(projection)
+    Ok(())
 }
 /// V2 has full 16-byte issuer and holder nonces; never reinterpret v1 replay rows.
 async fn reserve(ledger: &Ledger, projection: &WorkProjectionV2, now: u64) -> Result<()> {

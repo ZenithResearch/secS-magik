@@ -228,6 +228,7 @@ impl Request {
                         ],
                     ) && (if task_status {
                         task_work_action(&details["original_action"], "admit_task_work_session")
+                            && details["original_action"]["schema"] == selected["schema"]
                     } else {
                         named_work_action(&details["original_action"], "admit_named_work")
                     }) && text(&details["original_action"], "action_id")?
@@ -302,7 +303,10 @@ fn named_work_action(v: &Value, name: &str) -> bool {
     v["schema"] == "devgraph.access-operator-action.v14" && v["action"] == name
 }
 fn task_work_action(v: &Value, name: &str) -> bool {
-    v["schema"] == "devgraph.access-operator-action.v15" && v["action"] == name
+    matches!(
+        v["schema"].as_str(),
+        Some("devgraph.access-operator-action.v15" | "devgraph.access-operator-action.v16")
+    ) && v["action"] == name
 }
 pub fn digest(raw: &[u8]) -> String {
     hex::encode(Sha256::digest(raw))
@@ -886,6 +890,20 @@ mod tests {
             changed.body["challenge"]["operation"] = json!("access.inbox");
             resign(&mut changed);
             assert!(changed.check(&config(), 101).is_err());
+            let mut current = r.clone();
+            current.body["challenge"]["details"]["action"]["schema"] =
+                json!("devgraph.access-operator-action.v16");
+            if status {
+                resign(&mut current);
+                assert!(
+                    current.check(&config(), 101).is_err(),
+                    "mixed task revisions"
+                );
+                current.body["challenge"]["details"]["original_action"]["schema"] =
+                    json!("devgraph.access-operator-action.v16");
+            }
+            resign(&mut current);
+            assert!(current.check(&config(), 101).is_ok());
             if status {
                 let mut changed = r.clone();
                 changed.body["challenge"]["details"]["original_action"]["action_id"] =

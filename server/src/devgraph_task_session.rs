@@ -177,12 +177,35 @@ pub struct TaskRequest {
     pub signer_public_key: String,
     pub installation_id: String,
     pub lifetime_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub custody_not_after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub custody_provider: Option<IssuerPin>,
     pub scope: TaskScope,
 }
 impl TaskRequest {
     pub fn validate(&self) -> Result<()> {
         let uuid = &self.resource_id;
-        if self.schema != "devgraph.task-work-session-request.v1"
+        let valid_revision = match self.schema.as_str() {
+            "devgraph.task-work-session-request.v1" => {
+                self.custody_not_after.is_none() && self.custody_provider.is_none()
+            }
+            "devgraph.task-work-session-request.v2" => {
+                self.custody_not_after
+                    .is_some_and(|end| (1..=MAX_SAFE).contains(&end))
+                    && self.custody_provider.as_ref().is_some_and(|pin| {
+                        hex(&pin.public_key, 32)
+                            && pin.service == "devgraph://receiver-local"
+                            && [&pin.issuer, &pin.key_id].iter().all(|label| {
+                                !label.is_empty()
+                                    && label.len() <= 256
+                                    && label.bytes().all(|b| b.is_ascii_graphic() && b != b'*')
+                            })
+                    })
+            }
+            _ => false,
+        };
+        if !valid_revision
             || !hex(&self.request_id, 16)
             || !hex(&self.saved_signer_public_key, 32)
             || !hex(&self.signer_public_key, 32)
@@ -201,7 +224,9 @@ impl TaskRequest {
             return Err(BAD);
         }
         let bytes = crate::credential_presentation::unhex::<32>(&self.signer_public_key)?;
-        VerifyingKey::from_bytes(&bytes).map_err(|_| BAD)?;
+        if VerifyingKey::from_bytes(&bytes).map_err(|_| BAD)?.is_weak() {
+            return Err(BAD);
+        }
         self.scope.validate()
     }
 }
@@ -213,6 +238,8 @@ pub struct Admission {
     pub request: TaskRequest,
     pub not_before: u64,
     pub not_after: u64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub native_policy_digest_sha256: Option<String>,
 }
 impl Admission {
     pub fn parse(raw: &[u8]) -> Result<Self> {
@@ -221,15 +248,36 @@ impl Admission {
         if serde_json::to_value(&result).map_err(|_| BAD)? != value {
             return Err(BAD);
         }
-        result.request.validate()?;
-        if result.schema != "devgraph.task-work-session-admission.v1"
-            || result.not_after > MAX_SAFE
-            || result.not_after.checked_sub(result.not_before)
-                != Some(result.request.lifetime_seconds)
+        result.validate()?;
+        Ok(result)
+    }
+    fn validate(&self) -> Result<()> {
+        self.request.validate()?;
+        let valid_revision = match self.schema.as_str() {
+            "devgraph.task-work-session-admission.v1" => {
+                self.request.schema == "devgraph.task-work-session-request.v1"
+                    && self.native_policy_digest_sha256.is_none()
+            }
+            "devgraph.task-work-session-admission.v2" => {
+                self.request.schema == "devgraph.task-work-session-request.v2"
+                    && self
+                        .request
+                        .custody_not_after
+                        .is_some_and(|end| self.not_after <= end)
+                    && self
+                        .native_policy_digest_sha256
+                        .as_deref()
+                        .is_some_and(|value| hex(value, 32))
+            }
+            _ => false,
+        };
+        if !valid_revision
+            || self.not_after > MAX_SAFE
+            || self.not_after.checked_sub(self.not_before) != Some(self.request.lifetime_seconds)
         {
             return Err(BAD);
         }
-        Ok(result)
+        Ok(())
     }
     pub fn pin(
         &self,
@@ -283,35 +331,54 @@ pub fn issue_grant(
     config: &CredentialConfig,
     now: u64,
 ) -> Result<grants::Grant> {
-    admission.request.validate()?;
-    if admission.schema != "devgraph.task-work-session-admission.v1"
-        || admission.not_after.checked_sub(admission.not_before)
-            != Some(admission.request.lifetime_seconds)
-        || now < admission.not_before
-        || now >= admission.not_after
-    {
+    admission.validate()?;
+    let policy_pin = admission
+        .native_policy_digest_sha256
+        .as_deref()
+        .ok_or("task_session_upgrade_required")?;
+    if now < admission.not_before || now >= admission.not_after {
         return Err("task_session_expired");
     }
     config.validate()?;
     registry
         .require_devgraph_authority_signer_v1(identity.signer_key_id(), identity.public_key(), now)
         .map_err(|_| "untrusted_secs_verifier_key")?;
+    if registry
+        .get(identity.signer_key_id())
+        .and_then(|key| key.not_after)
+        .is_some_and(|end| admission.not_after > end)
+    {
+        return Err("task_session_expired");
+    }
+    if policy.digest()? != policy_pin {
+        return Err("task_session_admission_changed");
+    }
     let actor = actor_id_for_public_key(&crate::credential_presentation::unhex::<32>(
         &admission.request.saved_signer_public_key,
     )?);
-    for (operation, resources) in admission.request.scope.rules()? {
-        if policy.authorize_resources_window(
-            &actor,
-            &operation,
-            &resources.into_iter().collect::<Vec<_>>(),
-            now,
-            admission.not_after,
-        )? < admission.not_after
+    let rules = admission.request.scope.rules()?;
+    // A task marker provides the positive authority. Ordinary policy retains
+    // an independent veto for every operation and touched object.
+    for rule in &policy.rules {
+        if rule.status == "active"
+            && rule.effect == "deny"
+            && rule.actor_id == actor
+            && rule.validity.not_before() < admission.not_after
+            && rule.validity.not_after().is_none_or(|end| end > now)
+            && rules.get(&rule.operation).is_some_and(|resources| {
+                resources.iter().any(|resource| {
+                    resource == &rule.resource
+                        || rule.resource_match == "prefix" && resource.starts_with(&rule.resource)
+                })
+            })
         {
-            return Err("task_session_admission_changed");
+            return Err("work_permission_denied");
         }
     }
     let pin = admission.pin(identity, config, policy);
+    if admission.request.custody_provider.as_ref() != Some(&pin) {
+        return Err("task_custody_issuer_changed");
+    }
     let prepared = PreparedTaskGrant {
         claims: grants::GrantClaims {
             schema: grants::GRANT.into(),
@@ -424,8 +491,11 @@ pub async fn authorize(
     let actor = actor_id_for_public_key(&crate::credential_presentation::unhex::<32>(
         &admission.request.saved_signer_public_key,
     )?);
-    let expires = policy
-        .authorize_until_bounded(&actor, &request, now, 60)?
+    // issue_grant has already required a current matching policy and applied
+    // its denies. The exact approved task is the allow, with a separate per-call TTL.
+    let expires = now
+        .checked_add(60)
+        .ok_or("invalid_clock")?
         .min(envelope.proof.expires_at)
         .min(admission.not_after);
     let policy_digest = policy.digest()?;

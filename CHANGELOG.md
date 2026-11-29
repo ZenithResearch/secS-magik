@@ -16,6 +16,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- Enforce v16 task-only admission markers at native issuance and presentation — keep ordinary saved-signer permissions independent while enforcing policy revision, explicit denies, revocation, and the verified custody cap.
+
 - Update the server's SQLx/SQLite and URL dependencies for current security advisories and remove duplicate lint attributes — hosted CI uses a newer compiler and advisory database than the original local qualification. Keep runtime authority and installed stores unchanged.
 
 - Preserve existing safe-integer grant bytes under unified `serde_json` features — a consumer enabling arbitrary precision must not panic during task issuance or change signed digests. Cover numeric boundaries, custom validity serialization and existing field ordering.

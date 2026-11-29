@@ -47,18 +47,20 @@ fn setup() -> (
     CredentialConfig,
 ) {
     let raw = include_bytes!("../../fixtures/task-work-session-request-v1.json");
-    let request: TaskRequest = serde_json::from_slice(raw).unwrap();
+    let mut request: TaskRequest = serde_json::from_slice(raw).unwrap();
     assert_eq!(
         canonical(&request).unwrap(),
         raw.strip_suffix(b"\n").unwrap()
     );
-    let a = Admission {
-        schema: "devgraph.task-work-session-admission.v1".into(),
+    request.schema = "devgraph.task-work-session-request.v2".into();
+    request.custody_not_after = Some(NOW + 4199);
+    let mut a = Admission {
+        schema: "devgraph.task-work-session-admission.v2".into(),
         request,
         not_before: NOW - 1,
         not_after: NOW + 3599,
+        native_policy_digest_sha256: None,
     };
-    assert!(Admission::parse(&canonical(&a).unwrap()).is_ok());
     let issuer = identity();
     let registry = PublicVerifierKeyRegistry::from_keys([issuer.public_verifier_key()]);
     let actor = actor_id_for_public_key(
@@ -96,6 +98,9 @@ fn setup() -> (
             id: "task-fixture".into(),
         }],
     };
+    a.native_policy_digest_sha256 = Some(policy.digest().unwrap());
+    a.request.custody_provider = Some(a.pin(&issuer, &cfg, &policy));
+    assert!(Admission::parse(&canonical(&a).unwrap()).is_ok());
     (a, issuer, registry, policy, cfg)
 }
 fn request(description: &str) -> WorkRequest {
@@ -312,7 +317,11 @@ async fn current_denies_expiry_and_scope_changes_override_existing_credential() 
     .await
     .is_err());
     p.rules.pop();
-    p.policy_version += 1;
+    assert_eq!(
+        task::issue_grant(&a, &i, &r, &p, &c, NOW).unwrap_err(),
+        "task_session_admission_changed"
+    );
+    p.policy_version -= 1;
     let mut changed = a.clone();
     changed.request.scope.exact_requests[0].request_sha256 = "ff".repeat(32);
     assert!(task::authorize(
@@ -403,6 +412,7 @@ async fn receiver_vector_uses_standard_work_v2_without_a_new_receiver_mode() {
         resource_match: "exact".into(),
         status: "active".into(),
     }];
+    a.native_policy_digest_sha256 = Some(p.digest().unwrap());
     let e = envelope(&a, &i, &r, &p, &c, &req, KEY);
     let l = ledger().await;
     let projection = task::authorize(
@@ -420,15 +430,102 @@ async fn receiver_vector_uses_standard_work_v2_without_a_new_receiver_mode() {
     )
     .await
     .unwrap();
-    let vector = json!({"schema":"devgraph.task-work-receiver-fixture.v1","request":req.value,"idempotency_key":KEY,"projection":projection,
-        "issuer_public_key":server::credential_presentation::hex(i.public_key().as_bytes()),"policy":p,"now":NOW});
-    let raw = canonical(&vector).unwrap();
-    if let Ok(output) = std::env::var("TASK_RECEIVER_FIXTURE_OUTPUT") {
-        std::fs::write(output, &raw).unwrap();
+    // The receiver projection contract stays at v2. Legacy signed fixtures
+    // remain immutable. The grant revision differs with the new request.
+    let expected: Value =
+        serde_json::from_slice(include_bytes!("../../fixtures/task-work-receiver-v1.json"))
+            .unwrap();
+    let actual = serde_json::to_value(&projection).unwrap();
+    for field in [
+        "schema",
+        "schema_version",
+        "actor_id",
+        "operation",
+        "resources",
+        "request_digest_sha256",
+        "idempotency_key_digest_sha256",
+        "receiver_policy_digest_sha256",
+    ] {
+        assert_eq!(actual[field], expected["projection"][field], "{field}");
     }
-    let expected = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fixtures/task-work-receiver-v1.json");
-    assert_eq!(raw, std::fs::read(expected).unwrap());
+}
+
+#[tokio::test]
+async fn task_authority_cannot_change_ordinary_saved_signer_eligibility() {
+    use server::devgraph_work_v2::{issue_credential, CredentialInput};
+
+    let (mut a, i, r, mut p, c) = setup();
+    // The saved signer has no ordinary rule for this object. Keep an existing
+    // unrelated pre-authorized rule so both policy snapshots are valid.
+    let mut unrelated = p.rules[0].clone();
+    unrelated.operation = "devgraph.work.patch.v2".into();
+    unrelated.resource = "Issue/another-issue".into();
+    p.rules = vec![unrelated];
+    let original_policy = canonical(&p).unwrap();
+    a.native_policy_digest_sha256 = Some(p.digest().unwrap());
+    let ordinary = request("Different description");
+    let preflight = |policy: &WorkPolicy| {
+        issue_credential(
+            &i,
+            &r,
+            policy,
+            &c,
+            CredentialInput {
+                request_json: &ordinary.canonical,
+                idempotency_key: KEY,
+                holder_public_key: &a.request.saved_signer_public_key,
+                caller: &c.callers[0],
+                nonce: [29; 16],
+                now: NOW,
+            },
+        )
+    };
+    assert_eq!(preflight(&p).unwrap_err(), "work_permission_denied");
+    let exact = request("Reviewed");
+    let e = envelope(&a, &i, &r, &p, &c, &exact, KEY);
+    let l = ledger().await;
+    assert!(task::authorize(
+        &l,
+        &i,
+        &r,
+        &p,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &a,
+            envelope: &e,
+            idempotency_key: KEY,
+            now: NOW,
+        }
+    )
+    .await
+    .is_ok());
+    assert_eq!(canonical(&p).unwrap(), original_policy);
+    assert_eq!(preflight(&p).unwrap_err(), "work_permission_denied");
+
+    let mut denied = p.clone();
+    denied.rules[0].resource = "Issue/sample-issue".into();
+    denied.rules[0].effect = "deny".into();
+    let mut incorrectly_admitted = a.clone();
+    incorrectly_admitted.native_policy_digest_sha256 = Some(denied.digest().unwrap());
+    assert_eq!(
+        task::issue_grant(&incorrectly_admitted, &i, &r, &denied, &c, NOW).unwrap_err(),
+        "work_permission_denied"
+    );
+}
+
+#[test]
+fn legacy_marker_is_readable_but_issuance_requires_verified_custody() {
+    let (mut a, i, r, p, c) = setup();
+    a.schema = "devgraph.task-work-session-admission.v1".into();
+    a.request.schema = "devgraph.task-work-session-request.v1".into();
+    a.request.custody_not_after = None;
+    a.request.custody_provider = None;
+    a.native_policy_digest_sha256 = None;
+    let legacy = Admission::parse(&canonical(&a).unwrap()).unwrap();
+    assert_eq!(
+        task::issue_grant(&legacy, &i, &r, &p, &c, NOW).unwrap_err(),
+        "task_session_upgrade_required"
+    );
 }
 
 #[test]
@@ -509,6 +606,8 @@ async fn actual_native_custody_installs_root_and_signs_only_finite_task_calls() 
         a.request.signer_public_key = public["holder_public_key"].as_str().unwrap().into();
         a.request.installation_id = public["installation_id"].as_str().unwrap().into();
         let handle = &public["session_handle"];
+        a.request.custody_not_after = public["maximum_expires_at"].as_u64();
+        a.native_policy_digest_sha256 = Some(p.digest().unwrap());
         let grant = task::issue_grant(&a, &i, &r, &p, &c, now).unwrap();
         let installed = command(
             json!({"operation":"install_grant","session_handle":handle,"grant":grant,

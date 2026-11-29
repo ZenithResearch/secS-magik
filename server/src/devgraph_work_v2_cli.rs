@@ -240,10 +240,15 @@ async fn run_at(cli: Cli, root: &Path, clock: impl Fn() -> u64) -> Result<()> {
             .await;
             ledger.pool().close().await;
             let result = result?;
+            let receipt =
+                crate::devgraph_work_v2::task_receipt_projection(&authority.identity, &result)?;
             return task_output(
                 root,
                 signed_projection_output,
-                &result.canonical()?,
+                &canonical(
+                    &serde_json::json!({"schema":"secs-devgraph-task-execution-authority.v1",
+                    "projection":result,"receipt_authority":receipt}),
+                )?,
                 result.expires_at,
                 clock(),
             );
@@ -370,6 +375,10 @@ fn task_admission(
     }
     let directory = authority.directory.join("task-session-admissions");
     validate_owned_directory(&directory, true).map_err(|_| "task_session_not_admitted")?;
+    match fs::symlink_metadata(directory.join(format!("{id}.revoked"))) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err("task_session_revoked"),
+    }
     let raw = private::read(&directory.join(format!("{id}.json")), 65536)
         .map_err(|_| "task_session_not_admitted")?;
     let result = crate::devgraph_task_session::Admission::parse(&raw)?;
@@ -515,25 +524,12 @@ mod tests {
                 b"named-work-native-test-0001",
             ),
         }];
-        let mut task_rule = policy.rules[0].clone();
-        task_rule.operation = "devgraph.work.create.v2".into();
-        policy.rules.push(task_rule);
-        write(
-            &bundle.join("receiver-policy.json"),
-            &canonical(&policy).unwrap(),
-        );
-        let mut producer: Value =
-            serde_json::from_slice(&fs::read(bundle.join("producer-manifest.json")).unwrap())
-                .unwrap();
-        producer["receiver_policy_digest_sha256"] = json!(policy.digest().unwrap());
-        write(
-            &bundle.join("producer-manifest.json"),
-            &canonical(&producer).unwrap(),
-        );
+
         let grant_output = root.join("task-grant.json");
+        let task_id = task.request_id.clone();
         let task_command = || Cli {
             command: Command::IssueTaskSession {
-                session_id: task.request_id.clone(),
+                session_id: task_id.clone(),
                 grant_output: grant_output.clone(),
             },
         };
@@ -544,7 +540,29 @@ mod tests {
         let admissions = bundle.join("task-session-admissions");
         dir(&admissions);
         let marker = admissions.join(format!("{}.json", task.request_id));
-        let admitted=canonical(&json!({"schema":"devgraph.task-work-session-admission.v1","request":task,"not_before":NOW,"not_after":NOW+600})).unwrap();
+        let legacy = canonical(&json!({"schema":"devgraph.task-work-session-admission.v1",
+            "request":task,"not_before":NOW,"not_after":NOW+600}))
+        .unwrap();
+        write(&marker, &legacy);
+        assert_eq!(
+            run_at(task_command(), &data, || NOW).await.unwrap_err(),
+            "task_session_upgrade_required"
+        );
+
+        task.schema = "devgraph.task-work-session-request.v2".into();
+        task.custody_not_after = Some(NOW + 599);
+        task.custody_provider = Some(secs_grant_contract::IssuerPin {
+            issuer: "secs://devgraph-work".into(),
+            key_id: "v2-cli-secs".into(),
+            public_key: hex(issuer.verifying_key().as_bytes()),
+            service: policy.audience.clone(),
+        });
+        let mut admission = json!({"schema":"devgraph.task-work-session-admission.v2","request":task,
+            "not_before":NOW,"not_after":NOW+600,"native_policy_digest_sha256":policy.digest().unwrap()});
+        write(&marker, &canonical(&admission).unwrap());
+        assert!(run_at(task_command(), &data, || NOW).await.is_err());
+        admission["request"]["custody_not_after"] = json!(NOW + 600);
+        let admitted = canonical(&admission).unwrap();
         write(&marker, &admitted);
         run_at(task_command(), &data, || NOW).await.unwrap();
         let grant: Value = serde_json::from_slice(&fs::read(&grant_output).unwrap()).unwrap();
@@ -561,6 +579,13 @@ mod tests {
         assert!(run_at(task_command(), &data, || NOW).await.is_err());
         fs::remove_file(&marker).unwrap();
         write(&marker, &admitted);
+        let revoked = admissions.join(format!("{task_id}.revoked"));
+        write(&revoked, b"");
+        assert_eq!(
+            run_at(task_command(), &data, || NOW).await.unwrap_err(),
+            "task_session_revoked"
+        );
+        fs::remove_file(revoked).unwrap();
         assert_eq!(
             task_output(
                 &data,
