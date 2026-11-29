@@ -217,7 +217,7 @@ async fn task_key_executes_with_saved_principal_and_replay_stays_exact() {
 
 #[tokio::test]
 async fn valid_crypto_cannot_change_reviewed_content_key_or_parent_intention() {
-    let (a, i, r, p, c) = setup();
+    let (mut a, i, r, mut p, c) = setup();
     let l = ledger().await;
     for (req, key) in [
         (request("Changed"), KEY),
@@ -240,6 +240,28 @@ async fn valid_crypto_cannot_change_reviewed_content_key_or_parent_intention() {
         .await
         .is_err());
     }
+    let first_pair = a.request.scope.parent_assignments[0].clone();
+    let mut second_pair = first_pair.clone();
+    second_pair.id = "second-issue".into();
+    second_pair.parent_id = "project-b".into();
+    for (existing, added) in [
+        ("Issue/new-issue", "Issue/second-issue"),
+        ("Project/project-a", "Project/project-b"),
+    ] {
+        let mut extra = p
+            .rules
+            .iter()
+            .find(|rule| {
+                rule.operation == "devgraph.work.parent.set.v2" && rule.resource == existing
+            })
+            .unwrap()
+            .clone();
+        extra.resource = added.into();
+        p.rules.push(extra);
+    }
+    a.request.scope.parent_assignments.push(second_pair);
+    a.native_policy_digest_sha256 = Some(p.digest().unwrap());
+
     let mut raw = request("Reviewed").value;
     raw["operation"] = json!("parent.set");
     raw["id"] = json!("new-issue");
@@ -266,11 +288,13 @@ async fn valid_crypto_cannot_change_reviewed_content_key_or_parent_intention() {
         projection.resources,
         vec!["Issue/new-issue", "Project/project-a"]
     );
-    raw["payload"]["parent"]["id"] = json!("wrong-parent");
-    let req = WorkRequest::parse(&canonical(&raw).unwrap()).unwrap();
+    let mut second = raw.clone();
+    second["id"] = json!("second-issue");
+    second["payload"]["parent"]["id"] = json!("project-b");
+    let req = WorkRequest::parse(&canonical(&second).unwrap()).unwrap();
     let e = envelope(&a, &i, &r, &p, &c, &req, KEY);
     assert!(task::authorize(
-        &l,
+        &ledger().await,
         &i,
         &r,
         &p,
@@ -279,11 +303,34 @@ async fn valid_crypto_cannot_change_reviewed_content_key_or_parent_intention() {
             admission: &a,
             envelope: &e,
             idempotency_key: KEY,
-            now: NOW
-        }
+            now: NOW,
+        },
     )
     .await
-    .is_err());
+    .is_ok());
+
+    // Both resources are allowlisted, but their combination was never approved.
+    raw["payload"]["parent"]["id"] = json!("project-b");
+    let req = WorkRequest::parse(&canonical(&raw).unwrap()).unwrap();
+    let e = envelope(&a, &i, &r, &p, &c, &req, KEY);
+    assert_eq!(
+        task::authorize(
+            &l,
+            &i,
+            &r,
+            &p,
+            &c,
+            task::TaskAuthorityInput {
+                admission: &a,
+                envelope: &e,
+                idempotency_key: KEY,
+                now: NOW
+            }
+        )
+        .await
+        .unwrap_err(),
+        "request_outside_task_scope"
+    );
 }
 
 #[tokio::test]
@@ -455,6 +502,7 @@ async fn task_authority_cannot_change_ordinary_saved_signer_eligibility() {
     use server::devgraph_work_v2::{issue_credential, CredentialInput};
 
     let (mut a, i, r, mut p, c) = setup();
+    let already_allowed = p.clone();
     // The saved signer has no ordinary rule for this object. Keep an existing
     // unrelated pre-authorized rule so both policy snapshots are valid.
     let mut unrelated = p.rules[0].clone();
@@ -481,6 +529,7 @@ async fn task_authority_cannot_change_ordinary_saved_signer_eligibility() {
         )
     };
     assert_eq!(preflight(&p).unwrap_err(), "work_permission_denied");
+    assert!(preflight(&already_allowed).is_ok());
     let exact = request("Reviewed");
     let e = envelope(&a, &i, &r, &p, &c, &exact, KEY);
     let l = ledger().await;
@@ -501,6 +550,36 @@ async fn task_authority_cannot_change_ordinary_saved_signer_eligibility() {
     .is_ok());
     assert_eq!(canonical(&p).unwrap(), original_policy);
     assert_eq!(preflight(&p).unwrap_err(), "work_permission_denied");
+
+    let before_allowed = canonical(&already_allowed).unwrap();
+    let mut allowed_admission = a.clone();
+    allowed_admission.native_policy_digest_sha256 = Some(already_allowed.digest().unwrap());
+    let exact_allowed = envelope(
+        &allowed_admission,
+        &i,
+        &r,
+        &already_allowed,
+        &c,
+        &exact,
+        KEY,
+    );
+    assert!(task::authorize(
+        &ledger().await,
+        &i,
+        &r,
+        &already_allowed,
+        &c,
+        task::TaskAuthorityInput {
+            admission: &allowed_admission,
+            envelope: &exact_allowed,
+            idempotency_key: KEY,
+            now: NOW,
+        },
+    )
+    .await
+    .is_ok());
+    assert_eq!(canonical(&already_allowed).unwrap(), before_allowed);
+    assert!(preflight(&already_allowed).is_ok());
 
     let mut denied = p.clone();
     denied.rules[0].resource = "Issue/sample-issue".into();
