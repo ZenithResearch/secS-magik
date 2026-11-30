@@ -268,8 +268,46 @@ fn safe(v: &Value, depth: usize) -> Result<()> {
     }
 }
 pub fn canonical<T: Serialize + ?Sized>(v: &T) -> Result<Vec<u8>> {
-    safe(&serde_json::to_value(v).map_err(|_| INVALID)?, 0)?;
-    let b = serde_jcs::to_vec(v).map_err(|_| INVALID)?;
+    // serde_json's arbitrary_precision feature serializes Number through a
+    // private tagged struct that serde_jcs cannot handle. Preserve the existing
+    // safe-integer/JCS wire bytes regardless of a consumer's unified features.
+    struct CanonicalValue<'a>(&'a Value);
+    impl Serialize for CanonicalValue<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            use serde::ser::{SerializeMap, SerializeSeq};
+            match self.0 {
+                Value::Null => s.serialize_unit(),
+                Value::Bool(v) => s.serialize_bool(*v),
+                Value::String(v) => s.serialize_str(v),
+                Value::Number(v) => {
+                    if let Some(v) = v.as_u64() {
+                        s.serialize_u64(v)
+                    } else if let Some(v) = v.as_i64() {
+                        s.serialize_i64(v)
+                    } else {
+                        Err(serde::ser::Error::custom(INVALID))
+                    }
+                }
+                Value::Array(items) => {
+                    let mut seq = s.serialize_seq(Some(items.len()))?;
+                    for item in items {
+                        seq.serialize_element(&CanonicalValue(item))?;
+                    }
+                    seq.end()
+                }
+                Value::Object(fields) => {
+                    let mut map = s.serialize_map(Some(fields.len()))?;
+                    for (key, value) in fields {
+                        map.serialize_entry(key, &CanonicalValue(value))?;
+                    }
+                    map.end()
+                }
+            }
+        }
+    }
+    let value = serde_json::to_value(v).map_err(|_| INVALID)?;
+    safe(&value, 0)?;
+    let b = serde_jcs::to_vec(&CanonicalValue(&value)).map_err(|_| INVALID)?;
     if b.len() > MAX { Err(INVALID) } else { Ok(b) }
 }
 pub fn digest<T: Serialize + ?Sized>(v: &T) -> Result<String> {

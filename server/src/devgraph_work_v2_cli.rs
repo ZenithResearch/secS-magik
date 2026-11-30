@@ -40,6 +40,20 @@ pub struct Cli {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    IssueTaskSession {
+        #[arg(long)]
+        session_id: String,
+        #[arg(long)]
+        grant_output: PathBuf,
+    },
+    AuthorizeTaskSession {
+        #[arg(long)]
+        request_file: PathBuf,
+        #[arg(long)]
+        idempotency_key_file: PathBuf,
+        #[arg(long)]
+        signed_projection_output: PathBuf,
+    },
     IssueCredential {
         #[arg(long)]
         request_file: PathBuf,
@@ -156,6 +170,91 @@ pub async fn run(cli: Cli) -> Result<()> {
 async fn run_at(cli: Cli, root: &Path, clock: impl Fn() -> u64) -> Result<()> {
     let _lock = crate::devgraph_work_admin::authority_lock(root, false)?;
     let authority = Authority::load(root)?;
+    match &cli.command {
+        Command::IssueTaskSession {
+            session_id,
+            grant_output,
+        } => {
+            let admission = task_admission(&authority, session_id)?;
+            let grant = crate::devgraph_task_session::issue_grant(
+                &admission,
+                &authority.identity,
+                &authority.registry,
+                &authority.policy,
+                &authority.config,
+                clock(),
+            )?;
+            return task_output(
+                root,
+                grant_output,
+                &canonical(&grant)?,
+                admission.not_after,
+                clock(),
+            );
+        }
+        Command::AuthorizeTaskSession {
+            request_file,
+            idempotency_key_file,
+            signed_projection_output,
+        } => {
+            let raw =
+                private::read(request_file, MAX_ENVELOPE as u64).map_err(|_| "unsafe_input")?;
+            let envelope: crate::devgraph_task_session::Envelope =
+                serde_json::from_value(strict_value(&raw)?).map_err(|_| "invalid_task_envelope")?;
+            let admission = task_admission(&authority, &envelope.credential.grant.claims.grant_id)?;
+            let key_raw =
+                private::read(idempotency_key_file, 130).map_err(|_| "unsafe_idempotency_file")?;
+            let key = parse_idempotency_file(&key_raw).map_err(|_| "invalid_idempotency_file")?;
+            let path = authority.directory.join("replay.sqlite3");
+            let guard =
+                private::open(&path, 256 * 1024 * 1024).map_err(|_| "unsafe_replay_database")?;
+            let before = guard.metadata().map_err(|_| "unsafe_replay_database")?;
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(&path)
+                        .create_if_missing(false),
+                )
+                .await
+                .map_err(|_| "replay_storage_failed")?;
+            let after = fs::symlink_metadata(&path).map_err(|_| "unsafe_replay_database")?;
+            if before.dev() != after.dev() || before.ino() != after.ino() {
+                pool.close().await;
+                return Err("unsafe_replay_database");
+            }
+            let ledger = Ledger::new(pool);
+            let result = crate::devgraph_task_session::authorize(
+                &ledger,
+                &authority.identity,
+                &authority.registry,
+                &authority.policy,
+                &authority.config,
+                crate::devgraph_task_session::TaskAuthorityInput {
+                    admission: &admission,
+                    envelope: &envelope,
+                    idempotency_key: key,
+                    now: clock(),
+                },
+            )
+            .await;
+            ledger.pool().close().await;
+            let result = result?;
+            let receipt =
+                crate::devgraph_work_v2::task_receipt_projection(&authority.identity, &result)?;
+            return task_output(
+                root,
+                signed_projection_output,
+                &canonical(
+                    &serde_json::json!({"schema":"secs-devgraph-task-execution-authority.v1",
+                    "projection":result,"receipt_authority":receipt}),
+                )?,
+                result.expires_at,
+                clock(),
+            );
+        }
+        _ => {}
+    }
     let (input_path, key_path, output_path) = match &cli.command {
         Command::IssueCredential {
             request_file,
@@ -171,6 +270,7 @@ async fn run_at(cli: Cli, root: &Path, clock: impl Fn() -> u64) -> Result<()> {
             idempotency_key_file,
             signed_projection_output,
         } => (request_file, idempotency_key_file, signed_projection_output),
+        _ => unreachable!("task commands handled above"),
     };
     if output_path.starts_with(root) {
         return Err("unsafe_output");
@@ -250,6 +350,7 @@ async fn run_at(cli: Cli, root: &Path, clock: impl Fn() -> u64) -> Result<()> {
             let result = result?;
             (result.canonical()?, result.expires_at)
         }
+        _ => unreachable!("task commands handled above"),
     };
     if clock() >= expires {
         return Err("work_authority_expired_before_output");
@@ -259,6 +360,44 @@ async fn run_at(cli: Cli, root: &Path, clock: impl Fn() -> u64) -> Result<()> {
     }
     output.write(&bytes).map_err(|_| "output_failed")?;
     Ok(())
+}
+
+fn task_admission(
+    authority: &Authority,
+    id: &str,
+) -> Result<crate::devgraph_task_session::Admission> {
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("invalid_task_session_id");
+    }
+    let directory = authority.directory.join("task-session-admissions");
+    validate_owned_directory(&directory, true).map_err(|_| "task_session_not_admitted")?;
+    match fs::symlink_metadata(directory.join(format!("{id}.revoked"))) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err("task_session_revoked"),
+    }
+    let raw = private::read(&directory.join(format!("{id}.json")), 65536)
+        .map_err(|_| "task_session_not_admitted")?;
+    let result = crate::devgraph_task_session::Admission::parse(&raw)?;
+    if result.request.request_id != id {
+        return Err("task_session_changed");
+    }
+    Ok(result)
+}
+fn task_output(root: &Path, path: &Path, bytes: &[u8], expires: u64, now: u64) -> Result<()> {
+    if path.starts_with(root) || bytes.len() > MAX_ENVELOPE {
+        return Err("unsafe_output");
+    }
+    if now >= expires {
+        return Err("work_authority_expired_before_output");
+    }
+    private::Output::prepare(path)
+        .map_err(|_| "unsafe_output")?
+        .write(bytes)
+        .map_err(|_| "output_failed")
 }
 
 #[cfg(test)]
@@ -365,6 +504,102 @@ mod tests {
         );
         let config = data.join("authority/credential-presentation-v2.json");
         write(&config,&canonical(&json!({"schema":"secs-devgraph-credential-config.v2","schema_version":2,"issuer":"secs://devgraph-work","callers":[caller]})).unwrap());
+        // The task path requires a separately committed private admission. It
+        // cannot infer permission from the old generic CLI's existing grants.
+        let mut task: crate::devgraph_task_session::TaskRequest = serde_json::from_slice(
+            include_bytes!("../../fixtures/task-work-session-request-v1.json"),
+        )
+        .unwrap();
+        task.saved_signer_public_key = hex(holder.verifying_key().as_bytes());
+        task.signer_public_key = hex(SigningKey::from_bytes(&[38; 32]).verifying_key().as_bytes());
+        task.lifetime_seconds = 600;
+        task.scope.parent_assignments.clear();
+        task.scope.exact_requests = vec![crate::devgraph_task_session::ExactRequest {
+            operation: "create".into(),
+            kind: request.value["kind"].as_str().unwrap().into(),
+            id: request.value["id"].as_str().unwrap().into(),
+            expected_version: None,
+            request_sha256: crate::credential_presentation::sha256(&request.canonical),
+            idempotency_sha256: crate::credential_presentation::sha256(
+                b"named-work-native-test-0001",
+            ),
+        }];
+
+        let grant_output = root.join("task-grant.json");
+        let task_id = task.request_id.clone();
+        let task_command = || Cli {
+            command: Command::IssueTaskSession {
+                session_id: task_id.clone(),
+                grant_output: grant_output.clone(),
+            },
+        };
+        assert_eq!(
+            run_at(task_command(), &data, || NOW).await.unwrap_err(),
+            "task_session_not_admitted"
+        );
+        let admissions = bundle.join("task-session-admissions");
+        dir(&admissions);
+        let marker = admissions.join(format!("{}.json", task.request_id));
+        let legacy = canonical(&json!({"schema":"devgraph.task-work-session-admission.v1",
+            "request":task,"not_before":NOW,"not_after":NOW+600}))
+        .unwrap();
+        write(&marker, &legacy);
+        assert_eq!(
+            run_at(task_command(), &data, || NOW).await.unwrap_err(),
+            "task_session_upgrade_required"
+        );
+
+        task.schema = "devgraph.task-work-session-request.v2".into();
+        task.custody_not_after = Some(NOW + 599);
+        task.custody_provider = Some(secs_grant_contract::IssuerPin {
+            issuer: "secs://devgraph-work".into(),
+            key_id: "v2-cli-secs".into(),
+            public_key: hex(issuer.verifying_key().as_bytes()),
+            service: policy.audience.clone(),
+        });
+        let mut admission = json!({"schema":"devgraph.task-work-session-admission.v2","request":task,
+            "not_before":NOW,"not_after":NOW+600,"native_policy_digest_sha256":policy.digest().unwrap()});
+        write(&marker, &canonical(&admission).unwrap());
+        assert!(run_at(task_command(), &data, || NOW).await.is_err());
+        admission["request"]["custody_not_after"] = json!(NOW + 600);
+        let admitted = canonical(&admission).unwrap();
+        write(&marker, &admitted);
+        run_at(task_command(), &data, || NOW).await.unwrap();
+        let grant: Value = serde_json::from_slice(&fs::read(&grant_output).unwrap()).unwrap();
+        assert_eq!(grant["claims"]["validity"]["not_after"], NOW + 600);
+        assert_eq!(grant["claims"]["holder_public_key"], task.signer_public_key);
+        assert_eq!(
+            fs::metadata(&grant_output).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        fs::remove_file(&grant_output).unwrap();
+        assert!(run_at(task_command(), &data, || NOW + 600).await.is_err());
+        fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&input, &marker).unwrap();
+        assert!(run_at(task_command(), &data, || NOW).await.is_err());
+        fs::remove_file(&marker).unwrap();
+        write(&marker, &admitted);
+        let revoked = admissions.join(format!("{task_id}.revoked"));
+        write(&revoked, b"");
+        assert_eq!(
+            run_at(task_command(), &data, || NOW).await.unwrap_err(),
+            "task_session_revoked"
+        );
+        fs::remove_file(revoked).unwrap();
+        assert_eq!(
+            task_output(
+                &data,
+                &bundle.join("must-not-exist"),
+                b"fixture",
+                NOW + 60,
+                NOW
+            ),
+            Err("unsafe_output")
+        );
+        assert_eq!(
+            task_output(&data, &root.join("expired"), b"fixture", NOW, NOW),
+            Err("work_authority_expired_before_output")
+        );
         run_at(preflight(), &data, || NOW).await.unwrap();
         assert_eq!(
             fs::metadata(bundle.join("replay.sqlite3")).unwrap().len(),

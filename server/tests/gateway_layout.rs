@@ -786,9 +786,17 @@ async fn proof_metadata_negative_reasons_leave_all_protected_state_untouched() {
             "{name}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0, "{name}");
-        for table in ["replay_reservations", "scoped_nullifier_uses"] {
-            let query = format!("SELECT COUNT(*) FROM {table}");
-            let count: (i64,) = sqlx::query_as(&query).fetch_one(&pool).await.unwrap();
+        for (table, query) in [
+            (
+                "replay_reservations",
+                "SELECT COUNT(*) FROM replay_reservations",
+            ),
+            (
+                "scoped_nullifier_uses",
+                "SELECT COUNT(*) FROM scoped_nullifier_uses",
+            ),
+        ] {
+            let count: (i64,) = sqlx::query_as(query).fetch_one(&pool).await.unwrap();
             assert_eq!(count.0, 0, "{name} mutated {table}");
         }
         let accepted: (i64,) =

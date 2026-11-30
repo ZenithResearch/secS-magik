@@ -137,8 +137,8 @@ mod tests {
 
     #[test]
     fn test_tunnel_cycle() {
-        let alice_secret = EphemeralSecret::random_from_rng(OsRng);
-        let bob_secret = EphemeralSecret::random_from_rng(OsRng);
+        let alice_secret = EphemeralSecret::random();
+        let bob_secret = EphemeralSecret::random();
 
         // Dalek 2.0 requires explicitly converting the reference to a PublicKey
         let alice_public = PublicKey::from(&alice_secret);
@@ -333,8 +333,8 @@ mod tests {
     }
     #[test]
     fn hkdf_derived_tunnel_key_matches_on_both_peers_and_binds_session() {
-        let alice_secret = EphemeralSecret::random_from_rng(OsRng);
-        let bob_secret = EphemeralSecret::random_from_rng(OsRng);
+        let alice_secret = EphemeralSecret::random();
+        let bob_secret = EphemeralSecret::random();
         let alice_public = PublicKey::from(&alice_secret);
         let bob_public = PublicKey::from(&bob_secret);
         let alice_shared = derive_shared_secret(alice_secret, &bob_public);

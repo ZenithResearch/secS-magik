@@ -273,7 +273,7 @@ fn build_packet_with_tunnel_mode(
         TunnelMode::Plaintext => (payload, None),
         TunnelMode::StaticKey(key) => (encrypt_payload(&key, &nonce, &payload, &aad), None),
         TunnelMode::SessionKey { server_public_key } => {
-            let client_secret = EphemeralSecret::random_from_rng(OsRng);
+            let client_secret = EphemeralSecret::random();
             let client_public = PublicKey::from(&client_secret).to_bytes();
             let server_public = PublicKey::from(server_public_key);
             let shared = derive_shared_secret(client_secret, &server_public);

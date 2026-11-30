@@ -1,9 +1,9 @@
 {
-  "source_repository": "bananawalnut/castalia-wallet",
-  "base_revision": "ff8de6ddc04ac2fb6b39408274276bc4ce984d42",
-  "status": "commit-pinned source snapshot; dated read credentials retain finite validity",
+  "source_repository": "ZenithResearch/castalia-wallet",
+  "base_revision": "054b372d686e2f8dba0ad8bbd166adbde9ebab38",
+  "status": "Canonical compatibility snapshot with the URL and Curve25519 security updates; dated read credentials retain finite validity",
   "files": {
-    "Cargo.toml": "713292c825c20f51ea4eaa6d4f7db7d91e13c518d768ff9ea8fba5c6a3d03105",
+    "Cargo.toml": "e81618feed8f49f440982f66d617d101b91aacb0dcde5acbc50295adee9f1838",
     "LICENSE": "20f4d915bd7924e095ee0c532941c5362828c4049371e0efa5b8ab597c9fa2c2",
     "src/grant_validity.rs": "07b7454deca3a0fbd8eedf561cfedd1e312a184f6331d7921e408177c70c97d7",
     "src/lib.rs": "af69411d7c13b63073084ee0973c1bc28055c23b0a5646b15cc936620e6cc0c7",
@@ -11,5 +11,5 @@
     "tests/origin_security.rs": "27fedac1429e5bae14b947b42bceedcb313c2afd4d7474652dbdbcb2e4a3f15d",
     "tests/read_authority.rs": "bdd19a77b72c4e8f135f9b6d439faeaa11f4081d9678665dd64f2f784807ada4"
   },
-  "revision": "95be8af399e22cf627e20fbb09c9f1cdf09e72aa"
+  "revision": "711a449711e1e2e1caa24ef693041eaf0e37e846"
 }

@@ -14,6 +14,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Fixed
+
+- Update the Ed25519 and X25519 implementations to use the patched Curve25519 release, preserving existing wire bytes, signature verification and key formats.
+
+- Enforce v16 task-only admission markers at native issuance and presentation — keep ordinary saved-signer permissions independent while enforcing policy revision, explicit denies, revocation, and the verified custody cap.
+
+- Update the server's SQLx/SQLite and URL dependencies for current security advisories and remove duplicate lint attributes — hosted CI uses a newer compiler and advisory database than the original local qualification. Keep runtime authority and installed stores unchanged.
+
+- Preserve existing safe-integer grant bytes under unified `serde_json` features — a consumer enabling arbitrary precision must not panic during task issuance or change signed digests. Cover numeric boundaries, custom validity serialization and existing field ordering.
+
+- Exercise protected owner RPC v14/v15 in its standalone CI lane and group task-call inputs for the strict lint gate — root workspace checks otherwise miss the native approval boundary. Document only exact historical synthetic scan findings so future changes remain scanned.
+
+### Changed
+
+- Permit explicitly reviewed task grants up to two hours while retaining 60-second child credentials — the permission window and per-call credential lifetime are separate policy bounds, and neither renewal nor broader scope is implied.
+
+### Added
+
+- Add native finite Devgraph task-key issuance, per-call verification and owner RPC v15 — let one explicit task review cover a fixed group of Work updates while preserving existing read credentials, denies, issuer custody, standard projections and legacy signing.
+
 ### Added
 
 - Add separately versioned finite holder-session approval, issuer credentials and temporary-key proofs — applications need bounded access without importing a Wallet's reusable grant or weakening existing same-holder v1/v2 verification.
@@ -73,6 +93,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - Specify a reusable service authorization profile with two unrelated resource-model fixtures and a compatibility-first adapter/editor plan — new services should reuse the existing grant and signer boundary rather than copy DevGraph-specific credential screens.
 - Keep provider administration separate from member permission labels in the proposed profile — a generic operation descriptor must not implicitly grant issuer authority.
+- Recognize only the v14 named Work admission and status verbs in local RPC, with a signature-bound original admission for recovery — the scoped Transfer review must pass the native gate without loosening legacy actions or retrying a write.
 
 ### Added
 

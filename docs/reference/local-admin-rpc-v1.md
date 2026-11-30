@@ -31,6 +31,28 @@ handler then rechecks current owner/policy, stored challenge, nonce/replay, exac
 selection and hierarchy boundaries under the existing database transaction.
 Same-machine access alone conveys no authority. Wallet custody remains in Transfer.
 
+## Scoped named Work review extension
+
+Source candidate: only `devgraph.access-operator-action.v14` can classify
+`admit_named_work` as `access.decide` and `named_work_status` as `access.status`.
+These verbs in older or unknown action schemas remain unavailable. The existing
+signature domain, exact receiver/issuer checks, portable JSON limits and
+120-second approval lifetime are unchanged.
+
+Status execution additionally requires exactly `original_action` beside the
+ordinary action/policy metadata. It must be a v14 `admit_named_work` with the
+same ID as `original_action_id`, covered by the complete fresh Wallet signature.
+Other actions retain their three-field details contract. Missing, replaced or
+unsigned original metadata cannot pass this native gate.
+
+The pinned Devgraph handler owns the registered owner, exact saved signer,
+operation/resources, finite policy admission and status-only recovery. This
+native extension neither grants authority nor submits Work on its own. It adds
+no generic shell, target URL, key import, new signing domain or Packet v0 route.
+The shared named-request fixture must retain the same SHA256 in Devgraph,
+Transfer and this adapter. Source qualification is separate from installing a
+matching binary digest and obtaining real owner consent.
+
 ## Wire binding
 
 - Request schema: `secs.local-admin-request.v1`.

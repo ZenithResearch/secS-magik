@@ -1,5 +1,14 @@
 # secS-magik implementation status
 
+## Devgraph task write session (2026-11-28)
+
+Status: **implemented additive local candidate**. The
+[task contract](specs/devgraph-task-write-session-v1.md) binds exact reviewed
+requests and parent intentions to a fixed-end scoped holder grant, temporary-key
+proof and current-policy checks. Synthetic native/receiver fixtures and actual
+disposable helper qualification are separate from installed admission. No live
+grant, service restart, ontology migration or owner-key replacement is implied.
+
 ## Finite holder sessions (2026-10-28)
 
 Status: **implemented additive library/native verification candidate**. The
@@ -29,6 +38,14 @@ and [two-model fixtures](contracts/service-authorization-profile/v1/README.md)
 describe generic onboarding and exact compatibility boundaries. Existing
 holder-grant cryptography is implemented; a profile-driven administration SDK
 and editor are not. Schema/fixture validation is not runtime or deployment proof.
+## Scoped CLI review RPC source candidate (2026-11-27)
+
+The standalone [local administration adapter](reference/local-admin-rpc-v1.md)
+adds v14-only named Work admission and status classification. Signed status
+requires an exactly bound original admission; legacy details, signature domains,
+receiver checks and approval expiry remain unchanged. This is a local source
+candidate, not evidence of installed authority or a successful Work mutation.
+Devgraph owns application policy/admission and Transfer owns human Wallet consent.
 
 ## Standing Work validity source candidate (2026-10-20)
 

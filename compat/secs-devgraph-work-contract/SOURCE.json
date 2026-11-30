@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/ZenithResearch/secS-magik",
+  "revision": "11e7128e49c6df57f53e4c8b05e72d4bc78d798c",
+  "path": "crates/secs-devgraph-work-contract",
+  "files": {
+    "Cargo.toml": "18415181419256a1f75163a120323e7cbd8a61e53be232cf90cd19f948f0aa85",
+    "src/lib.rs": "9ddfc5401d423d13395e56a56275c8dc617999a0f8dc8ceae4c9e6b8d09f1418",
+    "tests/contracts.rs": "c0a4e4582b0ce771ea374f5eebb6cc115f10f19d37b22888db7b27babb103e2f",
+    "tests/workflow-requests.json": "f0e3a54cfba6b73a342ea11e1cd0de85e834154192f8e8dc4b691e4fbc03e43a"
+  },
+  "changes": "Only Cargo.toml differs from the reference. The standalone verifier uses the canonical patched Wallet decoder and Ed25519 implementation."
+}

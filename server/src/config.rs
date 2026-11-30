@@ -433,7 +433,6 @@ impl GatewayRuntimeConfig {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub fn production_for_tests(
         bind_addr: &str,
         db_url: &str,
